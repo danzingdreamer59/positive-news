@@ -1,0 +1,6 @@
+cd path/to/positive-news
+git init
+git commit -m "Initial commit: Positive News project"
+git brank -M main
+git remote add origin https://git.com/danzingdreamer59/positive-news.git
+git push -u origin main
