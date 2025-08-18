@@ -1,30 +1,59 @@
-const express = require("express");
-const cors = require("cors");
-const { fetchNews } = require("./utils/fetchNews"); // Your existing function
-const { setCache, getCache } = require("./cache");
+import express from "express";
+import Parser from "rss-parser";
+import pLimit from "p-limit";
+import dayjs from "dayjs";
+import dotenv from "dotenv";
+import { SOURCES } from "./sources.js";
+import { classifyArticle } from "./classify.js";
 
+dotenv.config();
 const app = express();
-app.use(cors());
+const PORT = process.env.PORT || 8787;
 
-const PORT = process.env.PORT || 5000;
+const parser = new Parser();
+const limit = pLimit(5);
 
-// Serve cached news
-app.get("/api/news", (req, res) => {
-  const { news, lastUpdated } = getCache();
-  res.json({ news, lastUpdated });
-});
+let cache = [];
+let lastFetch = null;
 
-// Endpoint for cron job to refresh cache
-app.get("/api/refresh", async (req, res) => {
-  try {
-    const news = await fetchNews();
-    setCache(news);
-    res.json({ success: true, updated: new Date(), count: news.length });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to refresh news" });
+async function fetchArticles() {
+  const tasks = SOURCES.map(src =>
+    limit(async () => {
+      try {
+        const feed = await parser.parseURL(src.url);
+        return feed.items.map(item => ({
+          title: item.title,
+          description: item.contentSnippet || item.content || "",
+          url: item.link,
+          source: src.name,
+          date: item.isoDate || item.pubDate,
+          category: classifyArticle(item)
+        }));
+      } catch (err) {
+        console.error(`Failed to fetch ${src.url}`, err);
+        return [];
+      }
+    })
+  );
+
+  const results = await Promise.all(tasks);
+  cache = results.flat().filter(a => a.category); // only keep tagged
+  lastFetch = new Date();
+}
+
+app.get("/api/news", async (req, res) => {
+  if (!lastFetch || (new Date() - lastFetch) > 10 * 60 * 1000) {
+    await fetchArticles();
   }
+
+  res.json({
+    lastUpdated: lastFetch,
+    articles: cache.sort((a, b) =>
+      dayjs(b.date).valueOf() - dayjs(a.date).valueOf()
+    ),
+  });
 });
 
-app.listen(PORT, () => {
-  console.log(`✅ Server running on port ${PORT}`);
-});
+app.listen(PORT, () =>
+  console.log(`✅ Backend running at http://localhost:${PORT}`)
+);
